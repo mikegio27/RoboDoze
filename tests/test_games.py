@@ -159,6 +159,12 @@ class FormatTests(unittest.TestCase):
             ("**Mc** didn't start: image not found", "failed"),
         )
         self.assertEqual(start_progress(server("mc", phase="Stopped"))[1], "stopped")
+        # Still asked to run: the stopped phase is stale or a stop finishing first.
+        text, outcome = start_progress(server("mc", phase="Stopped", state="Running"))
+        self.assertIsNone(outcome)
+        self.assertEqual(text, "Starting **Mc**… waiting for its host")
+        stopping = server("mc", phase="Stopping", state="Stopped")
+        self.assertEqual(start_progress(stopping)[1], "stopped")
 
     def test_resolve(self):
         servers = [
@@ -244,6 +250,8 @@ class FakeLobby:
         }
         self.phases = {}  # name -> phases the next GETs walk through
         self.start_code = {}  # name -> 409 code for POST start
+        # Names whose POST start answers before lobby acts on it.
+        self.stale_start = set()
 
     def app(self):
         app = web.Application()
@@ -295,6 +303,10 @@ class FakeLobby:
         if action == "start":
             if code := self.start_code.get(name):
                 return self.problem(409, code)
+            if name in self.stale_start:
+                # spec.state is set; the status (phase, message) is still the last run's.
+                s.update(state="Running")
+                return web.json_response(s)
             s.update(phase="Pending", state="Running", message="")
             return web.json_response(s)
         body = self.seen[-1][2] or {}
@@ -510,6 +522,49 @@ class CogTests(LobbyTestCase):
         await asyncio.wait_for(self.cog._starts["sat"].task, 5)
         self.assertEqual(
             msg.edits[-1]["content"], "**Satisfactory** didn't start: out of memory"
+        )
+
+    async def test_start_reply_before_lobby_acts(self):
+        # lobby's reply still shows the stopped run, and so may the first poll.
+        self.fake.servers["sat"]["message"] = "idle"
+        self.fake.stale_start.add("sat")
+        self.fake.phases["sat"] = [
+            ("Stopped", "idle"),
+            ("Starting", ""),
+            ("Running", ""),
+        ]
+        ctx = FakeCtx()
+        await self.cog.do_start(ctx, "sat")
+        self.assertTrue(ctx.last.startswith("Starting **Satisfactory**…"), ctx.last)
+        msg = ctx.replies[-1][2]
+        await asyncio.wait_for(self.cog._starts["sat"].task, 5)
+        contents = [e["content"] for e in msg.edits]
+        self.assertTrue(contents[-1].startswith("**Satisfactory** is up"))
+        self.assertFalse([c for c in contents if "stopped" in c])
+
+    async def test_start_while_stop_finishes(self):
+        # Started during a stop: lobby answers Pending, then shows the stop finishing first.
+        self.fake.phases["sat"] = [("Stopping", ""), ("Starting", ""), ("Running", "")]
+        ctx = FakeCtx()
+        await self.cog.do_start(ctx, "sat")
+        msg = ctx.replies[-1][2]
+        await asyncio.wait_for(self.cog._starts["sat"].task, 5)
+        contents = [e["content"] for e in msg.edits]
+        self.assertIn(
+            "Starting **Satisfactory**… finishing the last stop first", contents
+        )
+        self.assertTrue(contents[-1].startswith("**Satisfactory** is up"))
+
+    async def test_stopped_while_starting(self):
+        # Someone stopped it meanwhile: state says so, and that is final.
+        self.fake.phases["sat"] = [("Stopping", "")]
+        ctx = FakeCtx()
+        await self.cog.do_start(ctx, "sat")
+        self.fake.servers["sat"]["state"] = "Stopped"
+        msg = ctx.replies[-1][2]
+        await asyncio.wait_for(self.cog._starts["sat"].task, 5)
+        self.assertEqual(
+            msg.edits[-1]["content"], "**Satisfactory** stopped before it came up."
         )
 
     async def test_start_gives_up(self):

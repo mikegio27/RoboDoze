@@ -37,6 +37,11 @@ _STARTING_WHAT = {
     "Pending": "waiting for its host",
     "Provisioning": "setting up (downloading the game can take a while)",
     "Starting": "the game is loading",
+    # Still asked to run: lobby has yet to act on the start, or a stop is finishing first.
+    "Stopped": "waiting for its host",
+    "Stopping": "finishing the last stop first",
+    "Archived": "waiting for its host",
+    "Archiving": "finishing the last stop first",
 }
 
 
@@ -213,7 +218,9 @@ def start_progress(server: dict) -> tuple[str, str | None]:
     if phase == "Failed":
         why = esc(server.get("message") or "no reason given")
         return f"{name} didn't start: {why}", "failed"
-    if phase in STARTING_PHASES or phase == "":
+    # state is what was asked for, never stale: a stopped phase while it is still asked to run is the
+    # previous run's, or a stop that finishes before this start.
+    if phase in STARTING_PHASES or phase == "" or server.get("state") == "Running":
         what = _STARTING_WHAT.get(phase, "")
         msg = server.get("message")
         if msg:
