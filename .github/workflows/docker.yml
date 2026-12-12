@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # Weekly rebuild of main so base-image and Debian fixes ship without a code change.
+  schedule:
+    - cron: "17 6 * * 1"
 
 env:
   REGISTRY: ghcr.io
@@ -57,16 +60,27 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Re-runs the Dockerfile's apt layer once a day, so Debian security fixes
+      # land without waiting for the base image digest to change.
+      - name: Apt refresh key
+        id: apt
+        run: |
+          d=$(date -u +%F)
+          echo "date=$d" >> "$GITHUB_OUTPUT"
+          echo "rebuild=sha-${GITHUB_SHA::7}-r${d//-/}" >> "$GITHUB_OUTPUT"
+
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           # sha-<7> is what Harbor replicates (and keeps immutable); the bare <7> stays for older manifests.
+          # A scheduled rebuild can't reuse those tags (immutable in Harbor), so it pushes sha-<7>-r<YYYYMMDD> and latest.
           tags: |
-            type=sha,format=short
-            type=sha,prefix=,format=short
-            type=ref,event=branch
+            type=sha,format=short,enable=${{ github.event_name != 'schedule' }}
+            type=sha,prefix=,format=short,enable=${{ github.event_name != 'schedule' }}
+            type=ref,event=branch,enable=${{ github.event_name != 'schedule' }}
+            type=raw,value=${{ steps.apt.outputs.rebuild }},enable=${{ github.event_name == 'schedule' }}
             type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Set up Docker Buildx
@@ -76,6 +90,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
+          build-args: APT_REFRESH=${{ steps.apt.outputs.date }}
+          pull: true
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
