@@ -1,4 +1,5 @@
 import asyncio
+import shlex
 import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
@@ -29,8 +30,14 @@ FFMPEG_OPTIONS = {
     "options": "-vn -af aresample=async=1:first_pts=0",
 }
 
+# Never hand ffmpeg a VISIONOS-client https URL: YouTube intermittently answers
+# them with 403, so ffmpeg fails to open and the track is skipped. Normally the
+# tv_samsung format wins anyway; when it is missing, this falls back to
+# VISIONOS's HLS audio, which plays.
+YTDL_FORMAT = "bestaudio[url!*=VISIONOS]/bestaudio/best"
+
 ytdl_opts = {
-    "format": "bestaudio/best",
+    "format": YTDL_FORMAT,
     "restrictfilenames": True,
     "noplaylist": True,
     "nocheckcertificate": True,
@@ -84,6 +91,33 @@ def seconds_until_available(info: dict[str, Any], now: float | None = None) -> f
         return 0.0
     wait = available_at - (time.time() if now is None else now)
     return min(max(wait, 0.0), MAX_AVAILABLE_AT_WAIT)
+
+
+def stream_client(info: dict[str, Any]) -> str:
+    """The YouTube player client a stream URL was issued to (its `c=`), or "?"."""
+    qs = urllib.parse.parse_qs(urllib.parse.urlparse(info.get("url") or "").query)
+    return (qs.get("c") or ["?"])[0]
+
+
+def ffmpeg_before_options(info: dict[str, Any], start_at: float = 0) -> str:
+    """ffmpeg input options for the stream in `info`.
+
+    Sends the request headers yt-dlp chose for the format, as yt-dlp's own
+    ffmpeg downloader does, so ffmpeg presents the same client as the
+    extraction did. Cookie headers are left out.
+    """
+    before = FFMPEG_OPTIONS["before_options"]
+    headers = {
+        k: v
+        for k, v in (info.get("http_headers") or {}).items()
+        if k.lower() != "cookie"
+    }
+    if headers:
+        joined = "".join(f"{k}: {v}\r\n" for k, v in headers.items())
+        before = f"{before} -headers {shlex.quote(joined)}"
+    if start_at > 0:
+        before = f"{before} -ss {start_at:.1f}"
+    return before
 
 
 def format_duration(seconds: int | None) -> str:
@@ -223,8 +257,9 @@ class MusicSource(discord.PCMVolumeTransformer):
             raise ValueError(f"No stream data returned for {data['webpage_url']}")
         info: dict[str, Any] = raw  # type: ignore[assignment]
         wait = seconds_until_available(info)
-        logger.debug(
-            f"fetch_stream_info: got stream URL for '{data.get('title')}' "
+        logger.info(
+            f"fetch_stream_info: '{data.get('title')}' -> format={info.get('format_id')} "
+            f"client={stream_client(info)} protocol={info.get('protocol')} "
             f"(waiting {wait:.1f}s for available_at)"
         )
         # Outside the resolve timeout and the resolve metric: this is YouTube's
@@ -244,11 +279,9 @@ class MusicSource(discord.PCMVolumeTransformer):
         ffmpeg range-requests from there rather than decoding up to it). Live
         streams have nothing to seek in and always start at the live edge.
         """
-        before_options = FFMPEG_OPTIONS["before_options"]
-        if start_at > 0 and not info.get("is_live"):
-            before_options = f"{before_options} -ss {start_at:.1f}"
-        else:
+        if info.get("is_live") or start_at <= 0:
             start_at = 0
+        before_options = ffmpeg_before_options(info, start_at)
         logger.debug(
             f"from_stream_info: spawning FFmpeg for '{info.get('title')}' (start_at={start_at:.1f}s)"
         )

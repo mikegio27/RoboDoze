@@ -7,7 +7,7 @@ channels. Single container, single replica. It runs on the homelab k3s cluster i
 ## Commands
 
 ```bash
-python3 -m unittest discover -s tests -v   # 95 tests, ~2s, needs discord.py + yt-dlp importable
+python3 -m unittest discover -s tests -v   # 105 tests, ~2s, needs discord.py + yt-dlp importable
 ruff check . && ruff format --check .      # config in pyproject.toml; currently clean
 basedpyright                               # optional; configured in pyproject (not installed by default)
 docker build -t robodoze:local .           # python:3.12-slim + ffmpeg + deno; PyNaCl needs the gcc builder stage
@@ -136,6 +136,11 @@ regressions have happened before (see commit 92803ec, "regather to prevent exces
   ad it would have shown). yt-dlp's own downloader sleeps for it, but we hand the URL to ffmpeg, so
   `fetch_stream_info` does the wait (`seconds_until_available`, capped at `MAX_AVAILABLE_AT_WAIT`).
   Any new path that resolves a URL for ffmpeg must go through it. A prefetch absorbs the wait.
+- **`YTDL_FORMAT` skips VISIONOS https URLs.** YouTube intermittently answers those with 403, so
+  ffmpeg fails to open and every track is skipped. yt-dlp
+  only falls back to visionos when tv_samsung yields nothing, and says so at debug level only, so
+  `fetch_stream_info` logs the chosen `format`/`client`/`protocol` at INFO. The fallback is
+  VISIONOS HLS audio (itag 234), which plays. ffmpeg gets the format's `http_headers` (minus Cookie).
 - **Voice lifecycle.** Always connect with `channel.connect(cls=GuardedVoiceClient)`. discord.py's
   stock `cleanup()` pops the guild's voice-client slot without an identity check and
   `disconnect()` runs it up to 30s late, so a leave + quick rejoin used to orphan the new

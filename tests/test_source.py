@@ -6,19 +6,26 @@ that matches nothing. yt-dlp itself is never called: extract_info is patched.
 """
 
 import asyncio
+import shlex
 import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from yt_dlp import YoutubeDL
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bot"))
 
 from cogs.music import source as source_mod
 from cogs.music.source import (
+    FFMPEG_OPTIONS,
     MAX_AVAILABLE_AT_WAIT,
+    YTDL_FORMAT,
     MusicSource,
+    ffmpeg_before_options,
     seconds_until_available,
+    stream_client,
 )
 
 NOW = 1_795_062_174.0
@@ -98,6 +105,81 @@ class FetchStreamInfoTest(unittest.IsolatedAsyncioTestCase):
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await task
+
+
+class FormatSelectorTest(unittest.TestCase):
+    """The selector must skip VISIONOS https URLs (they 403 on ffmpeg's open)."""
+
+    def _pick(self, formats):
+        ydl = YoutubeDL({"quiet": True})
+        select = ydl.build_format_selector(YTDL_FORMAT)
+        ctx = {
+            "formats": formats,
+            "has_merged_format": False,
+            "incomplete_formats": True,
+        }
+        return next(select(ctx))
+
+    def _fmt(self, fid, client, abr, protocol="https"):
+        return {
+            "format_id": fid,
+            "url": f"https://r1---sn.googlevideo.com/videoplayback?itag={fid}&c={client}",
+            "protocol": protocol,
+            "ext": "webm",
+            "acodec": "opus",
+            "vcodec": "none",
+            "abr": abr,
+            "quality": abr,
+        }
+
+    def test_tv_format_preferred_over_better_visionos(self):
+        formats = [
+            self._fmt("251-tv", "TVHTML5", 120),
+            self._fmt("251", "VISIONOS", 130),
+        ]
+        self.assertEqual(self._pick(formats)["format_id"], "251-tv")
+
+    def test_visionos_hls_when_no_other_client(self):
+        hls = self._fmt("234", "x", 100, protocol="m3u8_native")
+        hls["url"] = (
+            "https://manifest.googlevideo.com/api/manifest/hls_playlist/itag/234"
+        )
+        formats = [hls, self._fmt("251", "VISIONOS", 130)]
+        self.assertEqual(self._pick(formats)["format_id"], "234")
+
+    def test_falls_back_rather_than_failing(self):
+        formats = [self._fmt("251", "VISIONOS", 130)]
+        self.assertEqual(self._pick(formats)["format_id"], "251")
+
+
+class FfmpegBeforeOptionsTest(unittest.TestCase):
+    def test_headers_passed_without_cookie(self):
+        info = {
+            "http_headers": {
+                "User-Agent": "Mozilla/5.0 (it's)",
+                "Accept": "*/*",
+                "Cookie": "SECRET=1",
+            }
+        }
+        args = shlex.split(ffmpeg_before_options(info))
+        hdr = args[args.index("-headers") + 1]
+        self.assertEqual(hdr, "User-Agent: Mozilla/5.0 (it's)\r\nAccept: */*\r\n")
+        self.assertNotIn("SECRET", " ".join(args))
+        self.assertEqual(args[:2], ["-nostdin", "-reconnect"])
+
+    def test_no_headers_is_the_base_options(self):
+        self.assertEqual(ffmpeg_before_options({}), FFMPEG_OPTIONS["before_options"])
+
+    def test_seek_comes_last(self):
+        before = ffmpeg_before_options({"http_headers": {"A": "b"}}, 12.34)
+        self.assertTrue(before.endswith(" -ss 12.3"))
+
+    def test_stream_client(self):
+        self.assertEqual(
+            stream_client({"url": "https://x/videoplayback?itag=251&c=VISIONOS"}),
+            "VISIONOS",
+        )
+        self.assertEqual(stream_client({}), "?")
 
 
 class CreateSourceEmptySearchTest(unittest.IsolatedAsyncioTestCase):
