@@ -1,8 +1,9 @@
 # RoboDoze
 
 Self-hosted Discord music bot (discord.py + yt-dlp + ffmpeg) that streams audio into voice
-channels. Single container, single replica. It runs on the homelab k3s cluster in namespace
-`discord`. The manifests are in `../homelab/apps/discord/`, not here (`DEPLOY.md` documents that flow).
+channels. Single container, single replica. It runs on the homelab cluster in namespace `discord`. The
+manifests are the homelab repo's `discord` app, not here (`DEPLOY.md` documents that flow). This repo is
+public: keep network and host details of the homelab out of it.
 
 ## Commands
 
@@ -36,6 +37,7 @@ bot/cogs/music/cog.py    Music cog: all commands, per-guild players dict, voice-
 bot/cogs/music/player.py MusicPlayer (per-guild player_loop task), MusicQueue, loop modes, requeue_finished
 bot/cogs/music/source.py yt-dlp/ffmpeg options, MusicSource, MAX_QUEUE_SIZE=500, ALONE_TIMEOUT=60
 bot/cogs/music/voice.py  GuardedVoiceClient: identity-checked cleanup, idempotent disconnect
+tests/test_source.py     format choice, the available_at wait, stream info from yt-dlp metadata
 tests/test_queue.py      pure queue / loop-mode logic
 tests/test_alone.py      has_listeners() ("is the bot alone in voice?") with SimpleNamespace fakes
 tests/test_voice.py      voice lifecycle: guarded client, stale-player cleanup, wait-for-rejoin, resume offset
@@ -64,10 +66,10 @@ and add it to `EXTENSIONS` in `main.py`. Earlier `ai` and `video` cogs were trie
 | `LOG_FORMAT` | `text` | `json` (Loki/Alloy) |
 | `DOZAI_TOKEN` | unset = `ask` off | SealedSecret `robodoze-dozai` in homelab (a dozai service client, interactive) |
 | `DOZAI_URL` | `http://dozai.dozai.svc.cluster.local:8080` | same |
-| `DOZAI_MODEL` | `persona:RoboDoze` | same (a shared dozai persona; falls back to `auto`) |
+| `DOZAI_MODEL` | `persona:RoboDoze` (a missing persona falls back to `auto`) | a `<backend>/<model>` that pins the bot to one GPU |
 | `DOZAI_WEB` | `true` | same |
 | `DOZAI_CODE` | `true` | same (charts from dozai's code sandbox are posted as files) |
-| `LOBBY_BOT_TOKEN` | unset = `games` off | SealedSecret in homelab (lobby's bot API token) |
+| `LOBBY_BOT_TOKEN` | unset = `games` off | SealedSecret `robodoze-lobby` in homelab (lobby's bot API token) |
 | `LOBBY_URL` | `http://lobby.dozy-lobby.svc.cluster.local:8081` | same |
 | `GAMES_GUILD_IDS` | `1554708052593348729,385602741101264896` (DozyNet, HCH) | same |
 
@@ -77,17 +79,18 @@ defaults. `LOG_LEVEL` / `LOG_FORMAT` are read in `utils/logging.py`.
 ## Release -> deploy loop
 
 1. Push to `main`. `.github/workflows/docker.yml` runs the test job, then builds and pushes
-   `ghcr.io/mikegio27/robodoze` with the tags `<short-sha>` (no prefix), `main` and `latest`.
+   `ghcr.io/mikegio27/robodoze` with the tags `sha-<short-sha>`, `<short-sha>`, `main` and `latest`. A
+   weekly rebuild of `main` pushes `sha-<short-sha>-r<date>` and `latest`. There is no pull-request run.
    A `[skip ci]` in the commit message skips the whole workflow, which is fine for docs-only changes.
 2. Wait for the Actions run to go green (`gh run list -R mikegio27/RoboDoze`).
-3. In `../homelab/apps/discord/deployment.yaml`, set `image: ghcr.io/mikegio27/robodoze:<short-sha>`.
-   Use the 7-char sha of the commit that was built. Commit and push homelab `main`, and Flux reconciles.
-   Pin the sha, never `latest`, because `imagePullPolicy: IfNotPresent`. The `homelab-ship` skill
-   automates steps 2-3 (asks before pushing, since a homelab push deploys).
+3. The homelab's registry copies the `sha-*` tags every few minutes, and Kargo lists the new one. Clicking
+   Promote there (project `kargo-robodoze`, Stage `prod`) commits the tag to the homelab repo and Argo CD
+   rolls it out. That click is the deploy: don't edit the tag by hand. The `homelab-ship` skill checks the
+   build, says what to promote, and verifies the rollout.
 4. The rollout uses `strategy: Recreate`. The old pod dies before the new one starts, so there is a
    short outage and never two bots at once. Keep it that way, along with `replicas: 1`.
 5. To verify, `kubectl -n discord logs deploy/robodoze` (JSON lines) and check `/readyz`. Grafana
-   dashboard: `../homelab/apps/grafana/dashboards/robodoze-dashboard.json` (uid `robodoze-overview`).
+   dashboard: `robodoze-dashboard.json` in the homelab repo's `grafana` app (uid `robodoze-overview`).
 
 Limits in prod are 500m CPU and 1Gi memory. Every stream is an ffmpeg subprocess, and memory
 regressions have happened before (see commit 92803ec, "regather to prevent excessive memory").
@@ -95,7 +98,7 @@ regressions have happened before (see commit 92803ec, "regather to prevent exces
 ## Invariants and gotchas
 
 - **Metric names are a contract.** Renaming or relabeling anything in `utils/metrics.py` breaks
-  the homelab Grafana dashboard. Update `../homelab/apps/grafana/dashboards/robodoze-dashboard.json`
+  the homelab Grafana dashboard. Update `robodoze-dashboard.json` in the homelab repo's `grafana` app
   in the same change, and keep the `DEPLOY.md` metrics table accurate. Alloy scrapes via the pod
   annotations `prometheus.io/*` on port 8080.
 - **Queue items are raw metadata dicts, never live sources.** Stream URLs from yt-dlp expire, so a
@@ -165,7 +168,7 @@ regressions have happened before (see commit 92803ec, "regather to prevent exces
 
 - Python 3.12 target (`py312`). Type hints use `X | None`. Log with the shared `logger` and a
   `[{guild}]` prefix. Debug-level logs are verbose on purpose.
-- Commits go straight to `main` (no PRs, no semver; the image tag is the commit sha). Older
+- Commits go straight to `main` (only Dependabot opens PRs; no semver, the image tag is the commit sha). Older
   history is short and informal ("add loop queue", "upgrade ver"). Newer commits use conventional
   `type(scope): summary` with a short why-body.
 - When you add or rename a command, update the command table in `README.md`.

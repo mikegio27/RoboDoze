@@ -51,37 +51,39 @@ docker compose down
 
 ## Pulling from GHCR
 
-Pre-built images are published to GitHub Container Registry on every merge to `main`. No semantic versioning — tags are:
+Pre-built images are published to GitHub Container Registry on every push to `main`, and rebuilt weekly for base-image fixes. No semantic versioning — tags are:
 
 | Tag | Meaning |
 |---|---|
 | `latest` | most recent build from `main` |
 | `main` | same as `latest`, branch-named |
-| `<short-sha>` | exact commit (e.g. `a1b2c3d`) |
+| `sha-<short-sha>`, `<short-sha>` | exact commit (e.g. `sha-a1b2c3d`, `a1b2c3d`) |
+| `sha-<short-sha>-r<YYYYMMDD>` | weekly rebuild of that commit |
 
 ```bash
 docker pull ghcr.io/mikegio27/robodoze:latest
 ```
 
-Pin a short-sha tag for anything long-lived; `latest` and `main` move on every push.
+Pin a short-sha tag for anything long-lived; `latest` and `main` move on every push (`latest` on the weekly rebuild too).
 
 CI (`.github/workflows/docker.yml`) runs `ruff check`, `ruff format --check` and the unit
 tests first. The image is only built and pushed if they pass.
 
 ---
 
-## Production (homelab k3s, Flux GitOps)
+## Production (homelab, GitOps)
 
-The production manifests are not in this repo. They live in the homelab repo at
-[`../homelab/apps/discord/`](../homelab/apps/discord/) (namespace `discord`) and are
-reconciled by Flux:
+The production manifests are not in this repo. They are the `discord` app of the separate homelab
+repo (namespace `discord`), and Argo CD applies them:
 
 | File | Contents |
 |---|---|
 | `deployment.yaml` | the pinned `image:`, `replicas: 1`, `strategy: Recreate`, probes, `prometheus.io/*` annotations |
-| `configmap.yaml` | `COMMAND_PREFIX` (`rd-`), `LOG_LEVEL`, `LOG_FORMAT` (`json`), `DOZAI_URL`, `DOZAI_MODEL`; `LOBBY_URL` and `GAMES_GUILD_IDS` if they differ from the defaults |
+| `configmap.yaml` | `COMMAND_PREFIX` (`rd-`), `LOG_LEVEL`, `LOG_FORMAT` (`json`), `HEALTH_PORT`, `DOZAI_URL`, `DOZAI_MODEL`, `DOZAI_WEB`, `LOBBY_URL`, `GAMES_GUILD_IDS` |
 | `dozai-sealed-secret.yaml` | `DOZAI_TOKEN`: the dozai service client `robodoze` (interactive), sealed |
-| (SealedSecret) | `LOBBY_BOT_TOKEN`: lobby's bot API token (dozy-lobby), sealed. Unset = the game-server commands are off |
+| `lobby-sealed-secret.yaml` | `LOBBY_BOT_TOKEN`: lobby's bot API token (dozy-lobby), sealed. Unset = the game-server commands are off |
+| `harbor-pull.sealed.yaml` | pull credentials for the homelab's own registry |
+| `networkpolicy.yaml` | what may reach the pod and what the pod may reach; a new in-cluster dependency needs a rule here |
 | `namespace.yaml`, `kustomization.yaml` | namespace and kustomize wiring |
 
 `DISCORD_TOKEN` comes from the Secret `robodoze-secret`, which is created out of band and
@@ -90,15 +92,15 @@ never committed.
 ### Shipping a new build
 
 1. Push to `main` here and wait for the Actions run to go green.
-2. In `../homelab/apps/discord/deployment.yaml`, set
-   `image: ghcr.io/mikegio27/robodoze:<short-sha>` (the 7-char sha of the built commit).
-   Always pin the sha, never `latest`: the pull policy is `IfNotPresent`.
-3. Commit and push homelab `main`. Flux applies it, and the `Recreate` strategy stops the old
-   pod before starting the new one, so there is a short outage but never two bots answering
-   at once.
+2. The homelab's registry copies the new `sha-<short-sha>` tag within a few minutes, and Kargo
+   offers it as Freight.
+3. Click Promote on Stage `prod` of the Kargo project `kargo-robodoze`. Kargo commits the tag to the
+   homelab repo and Argo CD applies it. The `Recreate` strategy stops the old pod before starting
+   the new one, so there is a short outage but never two bots answering at once. Don't edit the
+   tag by hand.
 
-The `homelab-ship` Claude Code skill automates steps 1–3 (it finds the latest green build,
-bumps the tag, validates the render and commits, asking before it pushes).
+The `homelab-ship` Claude Code skill checks the build, names the Freight to promote, and verifies
+the rollout after the click.
 
 ### Verify
 
@@ -115,8 +117,8 @@ curl http://localhost:8080/readyz
 
 The bot exposes Prometheus metrics on the same port as the health server at
 `GET /metrics` (default `:8080`). In the homelab, Alloy scrapes it via these pod
-annotations (already set in `deployment.yaml`), and the Grafana dashboard lives at
-`../homelab/apps/grafana/dashboards/robodoze-dashboard.json`:
+annotations (already set in `deployment.yaml`). The Grafana dashboard is
+`robodoze-dashboard.json` in the homelab repo's `grafana` app.
 
 ```yaml
 metadata:

@@ -75,6 +75,7 @@ The image is published to GitHub Container Registry on every push to `main`:
 ```
 ghcr.io/mikegio27/robodoze:latest
 ghcr.io/mikegio27/robodoze:main
+ghcr.io/mikegio27/robodoze:sha-<short-sha>
 ghcr.io/mikegio27/robodoze:<short-sha>
 ```
 
@@ -89,8 +90,8 @@ docker compose up --build
 
 ## Deployment
 
-Production runs on a homelab k3s cluster via Flux; the manifests live in the separate homelab
-repo (`apps/discord/`), and a deploy is a pinned image-tag bump there. See [DEPLOY.md](DEPLOY.md)
+Production runs on a homelab Kubernetes cluster. The manifests live in the separate homelab repo, and a
+deploy is a Kargo promotion that pins the new image tag there. See [DEPLOY.md](DEPLOY.md)
 for Docker Compose, GHCR tags, the production deploy flow, and the metrics reference.
 
 ## Health endpoints
