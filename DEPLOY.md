@@ -82,7 +82,6 @@ repo (namespace `discord`), and Argo CD applies them:
 | `configmap.yaml` | `COMMAND_PREFIX` (`rd-`), `LOG_LEVEL`, `LOG_FORMAT` (`json`), `HEALTH_PORT`, `DOZAI_URL`, `DOZAI_MODEL`, `DOZAI_WEB`, `LOBBY_URL`, `GAMES_GUILD_IDS` |
 | `dozai-sealed-secret.yaml` | `DOZAI_TOKEN`: the dozai service client `robodoze` (interactive), sealed |
 | `lobby-sealed-secret.yaml` | `LOBBY_BOT_TOKEN`: lobby's bot API token (dozy-lobby), sealed. Unset = the game-server commands are off |
-| `harbor-pull.sealed.yaml` | pull credentials for the homelab's own registry |
 | `networkpolicy.yaml` | what may reach the pod and what the pod may reach; a new in-cluster dependency needs a rule here |
 | `namespace.yaml`, `kustomization.yaml` | namespace and kustomize wiring |
 

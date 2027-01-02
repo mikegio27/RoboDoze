@@ -74,8 +74,8 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          # sha-<7> is what Harbor replicates (and keeps immutable); the bare <7> stays for older manifests.
-          # A scheduled rebuild can't reuse those tags (immutable in Harbor), so it pushes sha-<7>-r<YYYYMMDD> and latest.
+          # sha-<7> is the tag to deploy; the bare <7> stays for older manifests.
+          # A scheduled rebuild leaves those tags alone: it pushes sha-<7>-r<YYYYMMDD> and latest.
           tags: |
             type=sha,format=short,enable=${{ github.event_name != 'schedule' }}
             type=sha,prefix=,format=short,enable=${{ github.event_name != 'schedule' }}
